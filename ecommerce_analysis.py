@@ -1,17 +1,17 @@
-import os
-from typing import Optional
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-import seaborn as sns
-import hashlib
-import json
-from datetime import datetime
+import os # path operations
+from typing import Optional # type hints
+import pandas as pd # data handling
+import numpy as np # numeric operations
+import matplotlib.pyplot as plt # plotting figures
+import seaborn as sns # enhanced plotting
+import hashlib # hashing for dataset id
+import json # manifest writing
+from datetime import datetime # timestamping
 
 sns.set(style="whitegrid")
 plt.rcParams["figure.figsize"] = (10, 6)
 
-def load_data(filepath: Optional[str] = None) -> pd.DataFrame:
+def load_data(filepath: Optional[str] = None) -> pd.DataFrame: # first things first, load data from CSV and return DataFrame
     """Load CSV. If no path provided, pick the first CSV in data/ or prompt."""
     if filepath is None:
         d = "data"
@@ -24,13 +24,13 @@ def load_data(filepath: Optional[str] = None) -> pd.DataFrame:
     # avoid dtype chunking warnings
     return pd.read_csv(filepath, low_memory=False)
 
-def _clean_numeric_series(s: pd.Series) -> pd.Series:
+def _clean_numeric_series(s: pd.Series) -> pd.Series: # clean numeric series by stripping non-numeric chars except . and -
     """Strip non-numeric characters (except . and -) and coerce to float/NaN."""
     s2 = s.fillna("").astype(str).str.replace(r"[^\d\.\-]", "", regex=True)
     s2 = s2.replace("", np.nan)
     return pd.to_numeric(s2, errors="coerce")
 
-def _detect_currency_symbols(df: pd.DataFrame, col: str) -> set:
+def _detect_currency_symbols(df: pd.DataFrame, col: str) -> set: # detect currency symbols in a price-like column
     """Return a small set of detected non-digit tokens (currency hints) from a sample of the column."""
     vals = df[col].astype(str).head(200)
     # extract tokens that are letters or currency symbols adjacent to digits (e.g. INR, ₹, $)
@@ -45,21 +45,29 @@ def _detect_currency_symbols(df: pd.DataFrame, col: str) -> set:
             break
     return tokens
 
-def normalize_categories(df: pd.DataFrame, col: str = "Category", mapping: dict = None) -> pd.DataFrame:
-    """Normalize category strings: strip, collapse spaces, lowercase and title-case.
+# small default category synonyms (can be extended/overridden by callers)
+DEFAULT_CATEGORY_MAP = {"western dress": "Western Dress", "ethnic dress": "Ethnic Dress"} # example synonyms, basically useless here
+
+def normalize_categories(df: pd.DataFrame, col: str = "Category", mapping: dict = None, title_case: bool = True) -> pd.DataFrame: # now that we have categories, normalize them
+    """Normalize category strings: strip, collapse spaces, lowercase.
     Apply optional mapping (keys should be lowercase) to merge synonyms.
+    title_case: if True, convert to Title Case at the end (default True).
     """
     if col not in df.columns:
         return df
     s = df[col].fillna("").astype(str).str.strip().str.replace(r"\s+", " ", regex=True).str.lower()
-    default_map = {"western dress": "Western Dress", "ethnic dress": "Ethnic Dress"}
+    # build effective mapping (module default + user-supplied overrides)
+    effective = DEFAULT_CATEGORY_MAP.copy()
     if mapping:
-        default_map.update({k.lower(): v for k, v in mapping.items()})
-    s = s.replace(default_map)
-    df[col] = s.str.title().replace({"": np.nan})
+        effective.update({k.lower(): v for k, v in mapping.items()})
+    s = s.replace(effective)
+    if title_case:
+        df[col] = s.str.title().replace({"": np.nan})
+    else:
+        df[col] = s.replace({"": np.nan})
     return df
 
-def compute_order_aggregates(df: pd.DataFrame, order_col: str = "OrderID") -> pd.DataFrame:
+def compute_order_aggregates(df: pd.DataFrame, order_col: str = "OrderID") -> pd.DataFrame: # then compute per-order aggregates
     """Collapse line-items to per-order aggregates and compute AOV.
     Returns DataFrame with OrderID, OrderRevenue, OrderQuantity, NItems, AOV.
     """
@@ -75,7 +83,7 @@ def compute_order_aggregates(df: pd.DataFrame, order_col: str = "OrderID") -> pd
     grp["AOV"] = grp["OrderRevenue"]
     return grp
 
-def detect_schema(df: pd.DataFrame) -> dict:
+def detect_schema(df: pd.DataFrame) -> dict: # detect schema mapping for common columns
     """Return a canonical mapping for common columns found in df.
     Keys: date, price, qty, order_id, category, status, currency (values may be None).
     """
@@ -96,7 +104,7 @@ def detect_schema(df: pd.DataFrame) -> dict:
         "currency": find("currency"),
     }
 
-def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = True, fill_price_zero: bool = True, qty_default: int = 1) -> pd.DataFrame:
+def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = True, fill_price_zero: bool = True, qty_default: int = 1) -> pd.DataFrame: # preprocess data according to schema and options
     """Preprocess with optional explicit schema and small options to control behavior.
     - schema: mapping returned by detect_schema() to override auto-detection.
     - drop_cancelled: if True, remove rows matching cancel/refund keywords in status col.
@@ -164,7 +172,7 @@ def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = Tru
         df = df.loc[~mask_bad].copy()
 
     # canonical other mappings (product/category/order/customer)
-    def map_col(key_tokens):
+    def map_col(key_tokens): # map column based on key tokens
         return next((c for c in df.columns if any(t in c.lower() for t in key_tokens)), None)
     prod_col = map_col(["product", "item", "title", "style", "asin"])
     cat_col = map_col(["category", "cat"])
@@ -190,13 +198,13 @@ def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = Tru
         df.attrs["orders_summary"] = {"n_orders": int(orders.shape[0]), "mean_aov": float(orders["AOV"].mean())}
     return df
 
-def analyze_sales_by_category(df: pd.DataFrame) -> pd.Series:
+def analyze_sales_by_category(df: pd.DataFrame) -> pd.Series: # analyze sales by category
     """Total Revenue by Category."""
     if "Category" not in df.columns:
         return pd.Series(dtype=float)
     return df.groupby("Category")["Revenue"].sum().sort_values(ascending=False)
 
-def sales_trends(df: pd.DataFrame, freq: str = "M") -> pd.DataFrame:
+def sales_trends(df: pd.DataFrame, freq: str = "M") -> pd.DataFrame: # time series aggregation ordered by freq
     """Aggregate Revenue by time frequency: 'M','W','D'. Returns DataFrame with OrderDate and Revenue."""
     if "OrderDate" not in df.columns:
         return pd.DataFrame(columns=["OrderDate", "Revenue"])
@@ -213,18 +221,18 @@ def sales_trends(df: pd.DataFrame, freq: str = "M") -> pd.DataFrame:
     ts["Revenue"] = ts["Revenue"].fillna(0.0)
     return ts
 
-def top_products(df: pd.DataFrame, n: int = 10) -> pd.DataFrame:
+def top_products(df: pd.DataFrame, n: int = 10) -> pd.DataFrame: # top products by revenue
     """Top N products by Revenue."""
     if "Product" not in df.columns:
         return pd.DataFrame(columns=["Product","Revenue"])
     return df.groupby("Product")["Revenue"].sum().sort_values(ascending=False).head(n).reset_index()
 
-def compute_correlations(df: pd.DataFrame) -> pd.DataFrame:
+def compute_correlations(df: pd.DataFrame) -> pd.DataFrame: # compute correlations
     """Correlation matrix for numeric cols (Price, Quantity, Revenue)."""
     cols = [c for c in ["Price","Quantity","Revenue"] if c in df.columns]
     return df[cols].corr()
 
-def _compute_dataset_id(df: pd.DataFrame) -> str:
+def _compute_dataset_id(df: pd.DataFrame) -> str: # compute a short stable id for the dataset (based on simple stats)
     """Compute a short stable id for the dataset (based on simple stats)."""
     m = hashlib.sha1()
     # use lightweight deterministic summary (fast, stable)
@@ -240,7 +248,7 @@ def _compute_dataset_id(df: pd.DataFrame) -> str:
     m.update(parts.encode("utf-8"))
     return m.hexdigest()[:8]
 
-def _make_output_folder(root: str = "figures", df: pd.DataFrame = None) -> str:
+def _make_output_folder(root: str = "figures", df: pd.DataFrame = None) -> str: # make output folder with timestamp and dataset id
     """Create timestamped folder under root using dataset id. Returns path."""
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     dsid = _compute_dataset_id(df) if df is not None else "noid"
@@ -248,8 +256,10 @@ def _make_output_folder(root: str = "figures", df: pd.DataFrame = None) -> str:
     os.makedirs(out, exist_ok=True)
     return out
 
+####################################################################################### actual figure code starts here
+
 # modify visualize_all to use timestamped folder and write a manifest
-def visualize_all(df: pd.DataFrame, out="figures") -> str:
+def visualize_all(df: pd.DataFrame, out="figures") -> str: # save multiple plots to a timestamped subfolder under `out`
     """Save multiple plots to a timestamped subfolder under `out`.
     Returns the path to the created folder.
     """
@@ -259,7 +269,6 @@ def visualize_all(df: pd.DataFrame, out="figures") -> str:
     os.makedirs(out, exist_ok=True)
 
     saved_files = []
-
     # Category bar (annotated, formatted)
     cat = analyze_sales_by_category(df)
     if not cat.empty:
@@ -312,7 +321,6 @@ def visualize_all(df: pd.DataFrame, out="figures") -> str:
         plt.savefig(path, dpi=300, bbox_inches="tight")
         plt.close()
         saved_files.append(os.path.basename(path))
-
     # write a small manifest / metadata file
     manifest = {
         "created_at": datetime.now().isoformat(),
@@ -326,16 +334,18 @@ def visualize_all(df: pd.DataFrame, out="figures") -> str:
         json.dump(manifest, fh, indent=2, default=str)
 
     # also save a short text summary
-    save_summary("\n".join([f"{k}: {v}" for k, v in manifest.items()]), path=os.path.join(out, "summary.txt"))
+    save_summary("\n".join([f"{k}: {v}" for k, v in manifest.items()]), path=os.path.join(out, "summary.txt")) # might be useful for quick inspection
 
     print("Figures and manifest written to", out)
     return out
 
-def save_summary(text: str, path="analysis_summary.txt"):
+def save_summary(text: str, path="analysis_summary.txt"): # save a local text summary, basically a .tmp file
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
 
-def main():
+ ######################################################################################## actual figure code ends here
+
+def main(): # main function to load, preprocess, analyze, and start visualization
     try:
         df = load_data()
     except Exception as e:
@@ -356,9 +366,6 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-# (Removed ad-hoc inspection/cleaning that executed on import.)
-# Use quick_inspect() in REPL or tests instead.
 
 # quick_inspect (kept) — call manually when needed
 def quick_inspect(filepath: Optional[str] = "data/Amazon Sale Report.csv"):

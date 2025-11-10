@@ -11,6 +11,30 @@ from datetime import datetime
 sns.set(style="whitegrid")
 plt.rcParams["figure.figsize"] = (10, 6)
 
+def _human_format(x, pos=None):
+    """Format large numbers as human-readable strings (e.g., 1.5M, 2.3k)."""
+    if abs(x) >= 1e6:
+        return f"{x/1e6:.1f}M"
+    if abs(x) >= 1e3:
+        return f"{x/1e3:.1f}k"
+    return f"{x:.0f}"
+
+def _map_column(df: pd.DataFrame, key_tokens: list) -> Optional[str]:
+    """Find first column containing any of the key tokens (case-insensitive)."""
+    return next((c for c in df.columns if any(t in c.lower() for t in key_tokens)), None)
+
+def _safe_assign_column(df: pd.DataFrame, target: str, source_col: Optional[str], dtype=str):
+    """Safely assign source column to target if source exists."""
+    if source_col:
+        df[target] = df[source_col].astype(dtype)
+
+def _save_figure(out_dir: str, filename: str) -> str:
+    """Save current matplotlib figure and return basename."""
+    path = os.path.join(out_dir, filename)
+    plt.savefig(path, dpi=300, bbox_inches="tight")
+    plt.close()
+    return os.path.basename(path)
+
 def load_data(filepath: Optional[str] = None) -> pd.DataFrame:
     """Load CSV. If no path provided, pick the first CSV in data/ or prompt."""
     if filepath is None:
@@ -77,21 +101,14 @@ def detect_schema(df: pd.DataFrame) -> dict:
     """Return a canonical mapping for common columns found in df.
     Keys: date, price, qty, order_id, category, status, currency (values may be None).
     """
-    cols = {c.lower(): c for c in df.columns}
-    def find(*tokens):
-        for t in tokens:
-            for k, orig in cols.items():
-                if t in k:
-                    return orig
-        return None
     return {
-        "date": "Date" if "date" in cols else find("date", "order date"),
-        "price": "Amount" if "amount" in cols else find("price", "amount", "total"),
-        "qty": "Qty" if "qty" in cols else find("qty", "quantity", "units"),
-        "order_id": find("order id", "orderid", "order"),
-        "category": find("category", "cat"),
-        "status": find("status"),
-        "currency": find("currency"),
+        "date": _map_column(df, ["date", "order date"]),
+        "price": _map_column(df, ["amount", "price", "total"]),
+        "qty": _map_column(df, ["qty", "quantity", "units"]),
+        "order_id": _map_column(df, ["order id", "orderid", "order"]),
+        "category": _map_column(df, ["category", "cat"]),
+        "status": _map_column(df, ["status"]),
+        "currency": _map_column(df, ["currency"]),
     }
 
 def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = True, fill_price_zero: bool = True, qty_default: int = 1) -> pd.DataFrame:
@@ -162,16 +179,10 @@ def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = Tru
         df = df.loc[~mask_bad].copy()
 
     # canonical other mappings (product/category/order/customer)
-    def map_col(key_tokens):
-        return next((c for c in df.columns if any(t in c.lower() for t in key_tokens)), None)
-    prod_col = map_col(["product", "item", "title", "style", "asin"])
-    cat_col = map_col(["category", "cat"])
-    order_col = map_col(["order id", "orderid", "order", "ordernumber"])
-    cust_col = map_col(["customer", "customerid", "buyer"])
-    if prod_col: df["Product"] = df[prod_col].astype(str)
-    if cat_col: df["Category"] = df[cat_col].astype(str)
-    if order_col: df["OrderID"] = df[order_col].astype(str)
-    if cust_col: df["CustomerID"] = df[cust_col].astype(str)
+    _safe_assign_column(df, "Product", _map_column(df, ["product", "item", "title", "style", "asin"]))
+    _safe_assign_column(df, "Category", _map_column(df, ["category", "cat"]))
+    _safe_assign_column(df, "OrderID", _map_column(df, ["order id", "orderid", "order", "ordernumber"]))
+    _safe_assign_column(df, "CustomerID", _map_column(df, ["customer", "customerid", "buyer"]))
 
     # compute revenue (safe numeric multiplication)
     df["Revenue"] = pd.to_numeric(df.get("Price", 0), errors="coerce").fillna(0.0) * pd.to_numeric(df.get("Quantity", 0), errors="coerce").fillna(0)
@@ -179,13 +190,11 @@ def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = Tru
     # YearMonth for aggregation
     df["YearMonth"] = pd.to_datetime(df["OrderDate"], errors="coerce").dt.to_period("M").astype(str)
     # normalize categories and compute order aggregates (non-destructive)
-    df = normalize_categories(df, col="Category") if "Category" in df.columns else df
+    if "Category" in df.columns:
+        df = normalize_categories(df, col="Category")
     orders = compute_order_aggregates(df, order_col="OrderID") if "OrderID" in df.columns else pd.DataFrame()
     # always attach an orders_summary dict (zeros when no orders)
-    if orders.empty:
-        df.attrs["orders_summary"] = {"n_orders": 0, "mean_aov": 0.0}
-    else:
-        df.attrs["orders_summary"] = {"n_orders": int(orders.shape[0]), "mean_aov": float(orders["AOV"].mean())}
+    df.attrs["orders_summary"] = {"n_orders": 0, "mean_aov": 0.0} if orders.empty else {"n_orders": int(orders.shape[0]), "mean_aov": float(orders["AOV"].mean())}
     return df
 
 def analyze_sales_by_category(df: pd.DataFrame) -> pd.Series:
@@ -269,20 +278,11 @@ def visualize_all(df: pd.DataFrame, out="figures") -> str:
         plt.title("Total Revenue by Category")
         plt.xlabel("Revenue")
         plt.ylabel("Category")
-        def human_format(x, pos):
-            if abs(x) >= 1e6:
-                return f"{x/1e6:.1f}M"
-            if abs(x) >= 1e3:
-                return f"{x/1e3:.1f}k"
-            return f"{x:.0f}"
-        plt.gca().xaxis.set_major_formatter(mtick.FuncFormatter(human_format))
+        plt.gca().xaxis.set_major_formatter(mtick.FuncFormatter(_human_format))
         for i, v in enumerate(x):
-            plt.gca().text(v + max(x) * 0.005, i, human_format(v, None), va="center")
+            plt.gca().text(v + max(x) * 0.005, i, _human_format(v), va="center")
         plt.tight_layout()
-        path = os.path.join(out, "sales_by_category.png")
-        plt.savefig(path, dpi=300, bbox_inches="tight")
-        plt.close()
-        saved_files.append(os.path.basename(path))
+        saved_files.append(_save_figure(out, "sales_by_category.png"))
 
     # Trend (use sales_trends helper)
     trend = sales_trends(df, freq="M")
@@ -292,12 +292,9 @@ def visualize_all(df: pd.DataFrame, out="figures") -> str:
         plt.title("Revenue Trend (Monthly)")
         plt.xlabel("Order Date")
         plt.ylabel("Revenue")
-        plt.gca().yaxis.set_major_formatter(mtick.FuncFormatter(human_format))
+        plt.gca().yaxis.set_major_formatter(mtick.FuncFormatter(_human_format))
         plt.tight_layout()
-        path = os.path.join(out, "monthly_trend.png")
-        plt.savefig(path, dpi=300, bbox_inches="tight")
-        plt.close()
-        saved_files.append(os.path.basename(path))
+        saved_files.append(_save_figure(out, "monthly_trend.png"))
 
     # Correlation heatmap
     corr = compute_correlations(df)
@@ -306,10 +303,7 @@ def visualize_all(df: pd.DataFrame, out="figures") -> str:
         sns.heatmap(corr, annot=True, fmt=".2f", cmap="coolwarm", square=True)
         plt.title("Correlation (Price, Quantity, Revenue)")
         plt.tight_layout()
-        path = os.path.join(out, "correlations.png")
-        plt.savefig(path, dpi=300, bbox_inches="tight")
-        plt.close()
-        saved_files.append(os.path.basename(path))
+        saved_files.append(_save_figure(out, "correlations.png"))
 
     # write a small manifest / metadata file
     manifest = {

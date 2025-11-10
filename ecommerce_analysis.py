@@ -57,14 +57,10 @@ def _clean_numeric_series(s: pd.Series) -> pd.Series:
 def _detect_currency_symbols(df: pd.DataFrame, col: str) -> set:
     """Return a small set of detected non-digit tokens (currency hints) from a sample of the column."""
     vals = df[col].astype(str).head(200)
-    # extract tokens that are letters or currency symbols adjacent to digits (e.g. INR, ₹, $)
     tokens = set()
+    # extract tokens that are letters or currency symbols (e.g. INR, ₹, $)
     for v in vals:
-        # find letter sequences or symbol characters
-        for m in __import__("re").findall(r"[^\d\.\,\s]+", str(v)):
-            tokens.add(m)
-            if len(tokens) >= 5:
-                break
+        tokens.update(__import__("re").findall(r"[^\d\.\,\s]+", str(v)))
         if len(tokens) >= 5:
             break
     return tokens
@@ -77,8 +73,7 @@ def normalize_categories(df: pd.DataFrame, col: str = "Category", mapping: dict 
         return df
     s = df[col].fillna("").astype(str).str.strip().str.replace(r"\s+", " ", regex=True).str.lower()
     default_map = {"western dress": "Western Dress", "ethnic dress": "Ethnic Dress"}
-    if mapping:
-        default_map.update({k.lower(): v for k, v in mapping.items()})
+    default_map.update({k.lower(): v for k, v in (mapping or {}).items()})
     s = s.replace(default_map)
     df[col] = s.str.title().replace({"": np.nan})
     return df
@@ -149,14 +144,13 @@ def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = Tru
         # detect currency tokens (best-effort)
         tokens = _detect_currency_symbols(df, price_col)
         # if there is explicit currency column, include it
-        if "currency" in (c.lower() for c in df.columns):
-            cur_col = next(c for c in df.columns if c.lower() == "currency")
+        cur_col = _map_column(df, ["currency"])
+        if cur_col:
             unique_currencies = df[cur_col].dropna().astype(str).unique().tolist()
             if len(unique_currencies) > 1:
                 print("Warning: multiple currency values detected in currency column:", unique_currencies[:5])
-            else:
-                if unique_currencies:
-                    tokens.add(unique_currencies[0])
+            elif unique_currencies:
+                tokens.add(unique_currencies[0])
         if len(tokens) > 1:
             print("Warning: multiple currency/symbol tokens detected in price column sample:", tokens)
         # coerce cleaned numeric (do not fill with zeros here; leave NaN if missing)
@@ -205,18 +199,18 @@ def analyze_sales_by_category(df: pd.DataFrame) -> pd.Series:
 
 def sales_trends(df: pd.DataFrame, freq: str = "M") -> pd.DataFrame:
     """Aggregate Revenue by time frequency: 'M','W','D'. Returns DataFrame with OrderDate and Revenue."""
+    empty_result = pd.DataFrame(columns=["OrderDate", "Revenue"])
     if "OrderDate" not in df.columns:
-        return pd.DataFrame(columns=["OrderDate", "Revenue"])
+        return empty_result
     # ensure datetime
     df = df.copy()
     df["OrderDate"] = pd.to_datetime(df["OrderDate"], errors="coerce")
     df = df.dropna(subset=["OrderDate"])
     if df.empty:
-        return pd.DataFrame(columns=["OrderDate", "Revenue"])
+        return empty_result
     # allow simple aliases and prefer month-end alias 'ME' to avoid future warnings
     freq_map = {"M": "ME", "ME": "ME", "MS": "MS", "W": "W", "D": "D"}
-    freq_key = freq_map.get(freq, freq)
-    ts = df.set_index("OrderDate").sort_index().resample(freq_key)["Revenue"].sum().reset_index()
+    ts = df.set_index("OrderDate").sort_index().resample(freq_map.get(freq, freq))["Revenue"].sum().reset_index()
     ts["Revenue"] = ts["Revenue"].fillna(0.0)
     return ts
 

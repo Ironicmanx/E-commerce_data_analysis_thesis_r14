@@ -65,11 +65,13 @@ def compute_order_aggregates(df: pd.DataFrame, order_col: str = "OrderID") -> pd
     """
     if order_col not in df.columns:
         return pd.DataFrame()
-    grp = df.groupby(order_col).agg(
-        OrderRevenue=pd.NamedAgg(column="Revenue", aggfunc="sum"),
-        OrderQuantity=pd.NamedAgg(column="Quantity", aggfunc="sum"),
-        NItems=pd.NamedAgg(column="Product", aggfunc="nunique"),
-    ).reset_index()
+    agg_dict = {
+        "OrderRevenue": pd.NamedAgg(column="Revenue", aggfunc="sum"),
+        "OrderQuantity": pd.NamedAgg(column="Quantity", aggfunc="sum"),
+    }
+    if "Product" in df.columns:
+        agg_dict["NItems"] = pd.NamedAgg(column="Product", aggfunc="nunique")
+    grp = df.groupby(order_col).agg(**agg_dict).reset_index()
     grp["AOV"] = grp["OrderRevenue"]
     return grp
 

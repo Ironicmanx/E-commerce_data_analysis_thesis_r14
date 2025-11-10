@@ -1,6 +1,6 @@
 # E-commerce Data Analysis Dashboard
 
-A Python-based e-commerce sales data analysis tool with an interactive Streamlit dashboard for visualizing sales trends, category performance, and generating automated reports.
+A Python-based e-commerce sales data analysis tool with an interactive Streamlit dashboard for visualizing sales trends, category performance, and generating automated reports. copilot generated so take that into account.
 
 ## Features
 

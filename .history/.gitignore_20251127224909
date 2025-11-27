@@ -1,0 +1,60 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+.env/
+pipenv/
+.Python
+
+# Packaging / build
+build/
+dist/
+*.egg-info/
+
+# Test / coverage
+.pytest_cache/
+htmlcov/
+coverage.xml
+
+# Data and generated outputs (do NOT commit raw datasets or figures)
+data/*.csv
+data/*.xlsx
+data/*.parquet
+data/*.zip
+figures/
+data/cleaned_*.csv
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+
+# Streamlit
+.streamlit/
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Logs and runtime
+*.log
+*.pid
+
+# Python type/check caches
+.mypy_cache/
+.pyre/
+.pytype/
+
+# Compiled extensions
+*.so
+
+
+# 
+.history

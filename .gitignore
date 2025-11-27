@@ -54,3 +54,7 @@ Thumbs.db
 
 # Compiled extensions
 *.so
+
+
+# History files
+.History

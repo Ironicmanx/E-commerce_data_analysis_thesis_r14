@@ -115,7 +115,7 @@ def run_streamlit():
         total = cat.sum()
         for i, v in enumerate(cat_plot.values):
             pct = v / total * 100 if total else 0
-            ax.text(v + max(cat_plot.values) * 0.005, i, f"₹{v:,.0f} ({pct:.0f}%)", va="center")
+            ax.text(v + max(cat_plot.values) * 0.005, i, f"{v:,.0f} ({pct:.0f}%)", va="center")
         st.pyplot(fig)
         figures_to_export.append((fig, "sales_by_category"))
 

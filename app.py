@@ -59,7 +59,7 @@ def run_streamlit():
             st.error(f"Could not read uploaded CSV: {e}")
             return
     else:
-        sample_path = st.text_input("Or provide path to CSV:", value="data/Amazon Sale Report.csv")
+        sample_path = st.text_input("Or provide path to CSV:", value="data/Europe Sales Records.csv")
         if sample_path and os.path.exists(sample_path):
             try:
                 df = pd.read_csv(sample_path, low_memory=False)
@@ -80,6 +80,9 @@ def run_streamlit():
     schema = detect_schema(df)
     df = preprocess(df, schema=schema, drop_cancelled=drop_cancelled, fill_price_zero=True)
 
+    # collect figures displayed in the UI so we can export exactly those
+    figures_to_export = []
+
     # KPIs
     total_sales = float(df["Revenue"].sum())
     orders = df["OrderID"].nunique() if "OrderID" in df.columns else None
@@ -87,13 +90,13 @@ def run_streamlit():
     units = int(df["Quantity"].sum()) if "Quantity" in df.columns else None
 
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Total Sales", f"₹{total_sales:,.0f}")
+    k1.metric("Total Sales", f"{total_sales:,.0f}")
     k2.metric("Unique Orders", f"{orders:,}" if orders is not None else "N/A")
-    k3.metric("Avg Order Value", f"₹{aov:,.2f}" if aov is not None else "N/A")
+    k3.metric("Avg Order Value", f"{aov:,.2f}" if aov is not None else "N/A")
     k4.metric("Total Units", f"{units:,}" if units is not None else "N/A")
 
     st.markdown("---")
-
+  ########################################## Plotting starts here ##########################################
     # Category bar
     st.subheader("Revenue by Category (top N)")
     cat = analyze_sales_by_category(df)
@@ -114,6 +117,7 @@ def run_streamlit():
             pct = v / total * 100 if total else 0
             ax.text(v + max(cat_plot.values) * 0.005, i, f"₹{v:,.0f} ({pct:.0f}%)", va="center")
         st.pyplot(fig)
+        figures_to_export.append((fig, "sales_by_category"))
 
     st.markdown("---")
 
@@ -129,8 +133,31 @@ def run_streamlit():
         ax.set_xlabel("Order Date")
         ax.set_ylabel("Revenue")
         st.pyplot(fig)
+        figures_to_export.append((fig, "revenue_trend"))
 
     st.markdown("---")
+    # Scatter plot Revenue vs Price/Quantity with regression line
+    st.subheader("Scatter: Revenue vs Price / Quantity")
+    num_cols = df.select_dtypes(include=["number"]).columns.tolist()
+    x_options = [c for c in ("Price", "Quantity") if c in num_cols]
+    if "Revenue" not in num_cols or not x_options:
+        st.write("Need numeric Revenue and Price/Quantity columns.")
+    else:
+        xcol = st.selectbox("X axis", options=x_options, index=0)
+        fig = _fig_600x400()
+        ax = fig.add_subplot(1, 1, 1)
+        sns.scatterplot(data=df, x=xcol, y="Revenue", alpha=0.5, ax=ax)
+        try:
+            sns.regplot(data=df, x=xcol, y="Revenue", scatter=False, ax=ax, line_kws={"color": "red"})
+        except Exception:
+            pass
+        ax.set_title(f"Revenue vs {xcol}")
+        st.pyplot(fig)
+        figures_to_export.append((fig, f"scatter_revenue_vs_{xcol.lower()}"))
+
+    st.markdown("---")
+
+ ########################################### Plotting ends here ##########################################
 
     # Top products
     st.subheader("Top Products by Revenue")
@@ -141,14 +168,13 @@ def run_streamlit():
         st.write("Could not compute top products:", e)
 
     st.markdown("---")
-
+ 
     # Export figures (creates timestamped folder)
     if st.button("Export figures to timestamped folder"):
-        out = visualize_all(df)
+        out = visualize_all(df, figures=figures_to_export)
         st.success(f"Figures and manifest written to {out}")
 
     st.info("Use the 'Export figures' button to save PNGs + manifest for reproducibility.")
-
 
 if __name__ == "__main__":
     # When started with `streamlit run` Streamlit provides a ScriptRunContext.

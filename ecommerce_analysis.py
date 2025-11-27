@@ -7,9 +7,13 @@ import seaborn as sns # enhanced plotting
 import hashlib # hashing for dataset id
 import json # manifest writing
 from datetime import datetime # timestamping
+import re
 
 sns.set(style="whitegrid")
 plt.rcParams["figure.figsize"] = (10, 6)
+
+# Default category mapping (empty by default). Projects can set this to collapse synonyms.
+DEFAULT_CATEGORY_MAP = {}
 
 def load_data(filepath: Optional[str] = None) -> pd.DataFrame: # first things first, load data from CSV and return DataFrame
     """Load CSV. If no path provided, pick the first CSV in data/ or prompt."""
@@ -30,14 +34,12 @@ def _clean_numeric_series(s: pd.Series) -> pd.Series: # clean numeric series by 
     s2 = s2.replace("", np.nan)
     return pd.to_numeric(s2, errors="coerce")
 
-def _detect_currency_symbols(df: pd.DataFrame, col: str) -> set: # detect currency symbols in a price-like column
+def _detect_currency_symbols(df: pd.DataFrame, col: str) -> set:    # detect currency symbols in a price-like column
     """Return a small set of detected non-digit tokens (currency hints) from a sample of the column."""
     vals = df[col].astype(str).head(200)
-    # extract tokens that are letters or currency symbols adjacent to digits (e.g. INR, ₹, $)
     tokens = set()
     for v in vals:
-        # find letter sequences or symbol characters
-        for m in __import__("re").findall(r"[^\d\.\,\s]+", str(v)):
+        for m in re.findall(r"[^\d\.\,\s]+", str(v)):
             tokens.add(m)
             if len(tokens) >= 5:
                 break
@@ -45,8 +47,28 @@ def _detect_currency_symbols(df: pd.DataFrame, col: str) -> set: # detect curren
             break
     return tokens
 
-# small default category synonyms (can be extended/overridden by callers)
-DEFAULT_CATEGORY_MAP = {"western dress": "Western Dress", "ethnic dress": "Ethnic Dress"} # example synonyms, basically useless here
+def _extract_currency_token_per_row(series: pd.Series) -> pd.Series:
+    """Best-effort per-row currency token extraction from a price-like string.
+    Returns short token (ISO-like code or symbol) or 'UNKNOWN'."""
+    sym_map = {"₹": "INR", "$": "USD", "€": "EUR", "£": "GBP"}
+    out = []
+    for v in series.fillna("").astype(str):
+        # first look for explicit letter codes (USD, INR, EUR, etc.)
+        m_code = re.search(r"\b([A-Za-z]{2,4})\b", v)
+        if m_code:
+            out.append(m_code.group(1).upper())
+            continue
+        # then for symbol adjacent to digits
+        m_sym = re.search(r"([^\d\.\,\-\s])", v)
+        if m_sym:
+            token = m_sym.group(1)
+            out.append(sym_map.get(token, token))
+            continue
+        out.append("UNKNOWN")
+    return pd.Series(out, index=series.index)
+
+# (removed per-row currency extraction) Keep only the simple token detector above.
+
 
 def normalize_categories(df: pd.DataFrame, col: str = "Category", mapping: dict = None, title_case: bool = True) -> pd.DataFrame: # now that we have categories, normalize them
     """Normalize category strings: strip, collapse spaces, lowercase.
@@ -83,7 +105,7 @@ def compute_order_aggregates(df: pd.DataFrame, order_col: str = "OrderID") -> pd
     grp["AOV"] = grp["OrderRevenue"]
     return grp
 
-def detect_schema(df: pd.DataFrame) -> dict: # detect schema mapping for common columns
+def detect_schema(df: pd.DataFrame) -> dict:    # detect schema mapping for common columns
     """Return a canonical mapping for common columns found in df.
     Keys: date, price, qty, order_id, category, status, currency (values may be None).
     """
@@ -94,17 +116,30 @@ def detect_schema(df: pd.DataFrame) -> dict: # detect schema mapping for common 
                 if t in k:
                     return orig
         return None
+    # Prefer explicit/order-id-like names before generic 'order' (avoid matching 'order date')
+    def find_orderid():
+        candidates = ["order id", "orderid", "order number", "ordernumber", "order_no", "orderno"]
+        for t in candidates:
+            v = find(t)
+            if v:
+                return v
+        # fallback to 'order' only when it is not a date column name
+        fallback = find("order")
+        if fallback and "date" not in fallback.lower():
+            return fallback
+        return None
+
     return {
-        "date": "Date" if "date" in cols else find("date", "order date"),
-        "price": "Amount" if "amount" in cols else find("price", "amount", "total"),
-        "qty": "Qty" if "qty" in cols else find("qty", "quantity", "units"),
-        "order_id": find("order id", "orderid", "order"),
-        "category": find("category", "cat"),
+        "date": "Date" if "date" in cols else find("order date", "date"),
+        "price": "Amount" if "amount" in cols else find("price", "amount", "unit price", "total"),
+        "qty": "Qty" if "qty" in cols else find("qty", "quantity", "units", "units sold"),
+        "order_id": find_orderid(),
+        "category": find("category", "cat", "item type"),
         "status": find("status"),
         "currency": find("currency"),
     }
 
-def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = True, fill_price_zero: bool = True, qty_default: int = 1) -> pd.DataFrame: # preprocess data according to schema and options
+def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = True, fill_price_zero: bool = True, qty_default: int = 1) -> pd.DataFrame:    # preprocess data according to schema and options
     """Preprocess with optional explicit schema and small options to control behavior.
     - schema: mapping returned by detect_schema() to override auto-detection.
     - drop_cancelled: if True, remove rows matching cancel/refund keywords in status col.
@@ -114,6 +149,21 @@ def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = Tru
     df = df.copy()
     df.columns = [c.strip() for c in df.columns]
     schema = schema or detect_schema(df)
+    # --- LIGHTWEIGHT ALIASES: recognize common alternate column names (Europe Sales dataset)
+    # prefer explicit well-known columns when schema failed to find them
+    if not schema.get("price") and "Unit Price" in df.columns:
+        schema["price"] = "Unit Price"
+    if not schema.get("qty") and "Units Sold" in df.columns:
+        schema["qty"] = "Units Sold"
+    if not schema.get("date") and "Order Date" in df.columns:
+        schema["date"] = "Order Date"
+    if not schema.get("order_id") and "Order ID" in df.columns:
+        schema["order_id"] = "Order ID"
+    if not schema.get("category") and "Item Type" in df.columns:
+        schema["category"] = "Item Type"
+    # if file already contains a total/revenue column, prefer that for Revenue (best-effort)
+    use_total_revenue = "Total Revenue" in df.columns
+
     # use schema values or fallbacks
     date_col = schema.get("date")
     price_col = schema.get("price")
@@ -141,7 +191,7 @@ def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = Tru
     if price_col:
         # detect currency tokens (best-effort)
         tokens = _detect_currency_symbols(df, price_col)
-        # if there is explicit currency column, include it
+        # if there is explicit currency column, include it in the token sample
         if "currency" in (c.lower() for c in df.columns):
             cur_col = next(c for c in df.columns if c.lower() == "currency")
             unique_currencies = df[cur_col].dropna().astype(str).unique().tolist()
@@ -163,13 +213,20 @@ def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = Tru
         # default quantity to 1 if missing (assume aggregated rows)
         df["Quantity"] = 1
 
-    # ---- filter out cancelled/refunded/returned rows ----
-    if drop_cancelled and status_col:
-        mask_bad = df[status_col].astype(str).str.lower().str.contains(r"cancel|refund|returned|failed", na=False)
-        n_bad = int(mask_bad.sum())
-        if n_bad:
-            print(f"Info: dropping {n_bad} rows with status indicating cancel/refund/return (column '{status_col}').")
-        df = df.loc[~mask_bad].copy()
+    # If dataset provides a precomputed Total Revenue column, coerce & prefer it.
+    if use_total_revenue:
+        df["Revenue"] = pd.to_numeric(df["Total Revenue"].astype(str).str.replace(",", ""), errors="coerce").fillna(0.0)
+    # ensure Category populated from Item Type when needed
+    if "Category" not in df.columns and "Item Type" in df.columns:
+        df["Category"] = df["Item Type"].astype(str)
+    # set a simple base_currency hint when only one real currency present
+    try:
+        cur_counts = df.attrs.get("currency_summary", {})
+        real = [c for c in cur_counts.keys() if c and c.upper() != "UNKNOWN"]
+        if len(real) == 1:
+            df.attrs["base_currency"] = real[0]
+    except Exception:
+        pass
 
     # canonical other mappings (product/category/order/customer)
     def map_col(key_tokens): # map column based on key tokens
@@ -183,8 +240,11 @@ def preprocess(df: pd.DataFrame, schema: dict = None, drop_cancelled: bool = Tru
     if order_col: df["OrderID"] = df[order_col].astype(str)
     if cust_col: df["CustomerID"] = df[cust_col].astype(str)
 
-    # compute revenue (safe numeric multiplication)
-    df["Revenue"] = pd.to_numeric(df.get("Price", 0), errors="coerce").fillna(0.0) * pd.to_numeric(df.get("Quantity", 0), errors="coerce").fillna(0)
+    # compute revenue if not already present / non-zero
+    if "Revenue" not in df.columns or df["Revenue"].isna().all() or float(df["Revenue"].sum()) == 0.0:
+        df["Revenue"] = pd.to_numeric(df.get("Price", 0), errors="coerce").fillna(0.0) * pd.to_numeric(df.get("Quantity", 0), errors="coerce").fillna(0)
+    else:
+        df["Revenue"] = pd.to_numeric(df["Revenue"], errors="coerce").fillna(0.0)
 
     # YearMonth for aggregation
     df["YearMonth"] = pd.to_datetime(df["OrderDate"], errors="coerce").dt.to_period("M").astype(str)
@@ -256,72 +316,33 @@ def _make_output_folder(root: str = "figures", df: pd.DataFrame = None) -> str: 
     os.makedirs(out, exist_ok=True)
     return out
 
-####################################################################################### actual figure code starts here
 
 # modify visualize_all to use timestamped folder and write a manifest
-def visualize_all(df: pd.DataFrame, out="figures") -> str: # save multiple plots to a timestamped subfolder under `out`
-    """Save multiple plots to a timestamped subfolder under `out`.
-    Returns the path to the created folder.
+def visualize_all(df: pd.DataFrame, out: str = "figures", figures: Optional[list] = None) -> str:
+    """Save provided matplotlib.Figure objects and write a manifest.
+
+    - `figures` must be an iterable of (matplotlib.Figure, basename).
+    - This function no longer generates plots itself; callers must pass the figures
+      they want saved. This keeps responsibilities clear (UI creates plots, library saves them).
     """
-    import matplotlib.ticker as mtick
+    if not figures:
+        raise ValueError("visualize_all requires 'figures' (list of (Figure, basename)). "
+                         "If you want auto-generated plots, create them in the caller and pass them here.")
+
     root_out = out
     out = _make_output_folder(root_out, df)
     os.makedirs(out, exist_ok=True)
 
     saved_files = []
-    # Category bar (annotated, formatted)
-    cat = analyze_sales_by_category(df)
-    if not cat.empty:
-        plt.figure()
-        colors = sns.color_palette("viridis", len(cat))
-        y = list(cat.index)
-        x = cat.values
-        plt.barh(y, x, color=colors)
-        plt.title("Total Revenue by Category")
-        plt.xlabel("Revenue")
-        plt.ylabel("Category")
-        def human_format(x, pos):
-            if abs(x) >= 1e6:
-                return f"{x/1e6:.1f}M"
-            if abs(x) >= 1e3:
-                return f"{x/1e3:.1f}k"
-            return f"{x:.0f}"
-        plt.gca().xaxis.set_major_formatter(mtick.FuncFormatter(human_format))
-        for i, v in enumerate(x):
-            plt.gca().text(v + max(x) * 0.005, i, human_format(v, None), va="center")
-        plt.tight_layout()
-        path = os.path.join(out, "sales_by_category.png")
-        plt.savefig(path, dpi=300, bbox_inches="tight")
-        plt.close()
-        saved_files.append(os.path.basename(path))
+    for fig, name in figures:
+        try:
+            path = os.path.join(out, f"{name}.png")
+            fig.savefig(path, dpi=300, bbox_inches="tight")
+            saved_files.append(os.path.basename(path))
+            plt.close(fig)
+        except Exception as e:
+            print(f"Failed to save figure {name}: {e}")
 
-    # Trend (use sales_trends helper)
-    trend = sales_trends(df, freq="M")
-    if not trend.empty:
-        plt.figure()
-        sns.lineplot(data=trend, x="OrderDate", y="Revenue", marker="o")
-        plt.title("Revenue Trend (Monthly)")
-        plt.xlabel("Order Date")
-        plt.ylabel("Revenue")
-        plt.gca().yaxis.set_major_formatter(mtick.FuncFormatter(human_format))
-        plt.tight_layout()
-        path = os.path.join(out, "monthly_trend.png")
-        plt.savefig(path, dpi=300, bbox_inches="tight")
-        plt.close()
-        saved_files.append(os.path.basename(path))
-
-    # Correlation heatmap
-    corr = compute_correlations(df)
-    if not corr.empty:
-        plt.figure(figsize=(6, 5))
-        sns.heatmap(corr, annot=True, fmt=".2f", cmap="coolwarm", square=True)
-        plt.title("Correlation (Price, Quantity, Revenue)")
-        plt.tight_layout()
-        path = os.path.join(out, "correlations.png")
-        plt.savefig(path, dpi=300, bbox_inches="tight")
-        plt.close()
-        saved_files.append(os.path.basename(path))
-    # write a small manifest / metadata file
     manifest = {
         "created_at": datetime.now().isoformat(),
         "dataset_id": _compute_dataset_id(df),
@@ -329,78 +350,18 @@ def visualize_all(df: pd.DataFrame, out="figures") -> str: # save multiple plots
         "columns": list(df.columns),
         "orders_summary": df.attrs.get("orders_summary"),
         "saved_files": saved_files,
+        "provided_figures": [n for _, n in figures],
     }
     with open(os.path.join(out, "manifest.json"), "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=2, default=str)
 
-    # also save a short text summary
-    save_summary("\n".join([f"{k}: {v}" for k, v in manifest.items()]), path=os.path.join(out, "summary.txt")) # might be useful for quick inspection
+    # lightweight text summary
+    try:
+        with open(os.path.join(out, "summary.txt"), "w", encoding="utf-8") as fh:
+            for k, v in manifest.items():
+                fh.write(f"{k}: {v}\n")
+    except Exception:
+        pass
 
     print("Figures and manifest written to", out)
     return out
-
-def save_summary(text: str, path="analysis_summary.txt"): # save a local text summary, basically a .tmp file
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
-
- ######################################################################################## actual figure code ends here
-
-def main(): # main function to load, preprocess, analyze, and start visualization
-    try:
-        df = load_data()
-    except Exception as e:
-        print("Error loading data:", e); return
-    df = preprocess(df)
-    lines = []
-    lines.append(f"Shape: {df.shape}")
-    lines.append("Top categories:\n" + str(analyze_sales_by_category(df).head(10)))
-    lines.append("\nTop products:\n" + str(top_products(df, 10)))
-    lines.append("\nMonthly sample:\n" + str(sales_trends(df, "M").head(12)))
-    save_summary("\n\n".join(lines))
-    visualize_all(df)
-    # save cleaned CSV in main (small patch)
-    clean_path = "data/cleaned_sales.csv"
-    df.to_csv(clean_path, index=False)
-    print("Cleaned CSV written to", clean_path)
-    print("Done — summary saved and figures/ written.")
-
-if __name__ == "__main__":
-    main()
-
-# quick_inspect (kept) — call manually when needed
-def quick_inspect(filepath: Optional[str] = "data/Amazon Sale Report.csv"):
-    """Print header and a few checks without executing during import/run."""
-    import csv
-    import pandas as _pd
-    print("Quick inspect:", filepath)
-    try:
-        with open(filepath, newline='', encoding='utf-8', errors='ignore') as fh:
-            r = csv.reader(fh)
-            header = next(r)
-            print("HEADER:", header)
-            for i, row in enumerate(r):
-                print(i+1, row[:12])
-                if i >= 9:
-                    break
-    except Exception as e:
-        print("Could not print raw sample:", e)
-    try:
-        df = _pd.read_csv(filepath, low_memory=False)
-        print("\nColumns:", df.columns.tolist())
-        # show likely price/qty/date samples
-        for c in df.columns:
-            if any(t in c.lower() for t in ("price", "amount", "amt", "total")):
-                print(f"\nSample values for price-like column '{c}':", df[c].astype(str).head(10).tolist())
-            if any(t in c.lower() for t in ("qty", "quantity", "units")):
-                print(f"\nSample values for qty-like column '{c}':", df[c].astype(str).head(10).tolist())
-            if "date" in c.lower():
-                print(f"\nSample values for date-like column '{c}':", df[c].astype(str).head(10).tolist())
-        # simple numeric check
-        def _clean_count(col):
-            cleaned = df[col].astype(str).str.replace(r'[^\d\.\-]', '', regex=True).replace('', np.nan)
-            return int(cleaned.isna().sum())
-        for col in df.columns:
-            if any(t in col.lower() for t in ("price","amount","qty","quantity")):
-                print(f"Non-numeric approx for {col}:", _clean_count(col), "of", len(df))
-    except Exception as e:
-        print("Pandas checks failed:", e)

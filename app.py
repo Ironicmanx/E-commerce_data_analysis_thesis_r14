@@ -157,15 +157,75 @@ def run_streamlit():
 
     st.markdown("---")
 
+    st.subheader("Revenue Distribution") # Histogram with mean/median lines which describe revenue distribution of all orders
+    if "Revenue" not in num_cols:
+        st.write("No numeric Revenue column available.")
+    else:
+        fig = _fig_600x400()
+        ax = fig.add_subplot(1, 1, 1)
+        sns.histplot(df["Revenue"], bins=30, kde=True, ax=ax)
+        ax.set_xlabel("Revenue")
+        ax.set_ylabel("Count")
+        st.pyplot(fig)
+        figures_to_export.append((fig, "revenue_distribution"))
+        try:
+            mean_rev = df["Revenue"].mean()
+            median_rev = df["Revenue"].median()
+            ax.axvline(mean_rev, color="red", linestyle="--", label="Mean")
+            ax.axvline(median_rev, color="green", linestyle="--", label="Median")
+            ax.legend()
+        except Exception:
+            pass
+        try:
+            st.write(f"Mean Revenue: {mean_rev:,.2f}, Median Revenue: {median_rev:,.2f}")
+        except Exception:
+            pass
+
+
+        st.markdown("---")
+
+        st.subheader("Country of Sale Distribution") # Bar plot of sales by country
+        if "Country" not in df.columns:
+            st.write("No Country column available.")
+        else:
+                country_sales = df.groupby("Country")["Revenue"].sum().sort_values(ascending=False)
+                # dynamic figure height so many countries don't overlap
+                n = len(country_sales)
+                height = max(4, n * 0.22)  # 0.22 inch per country gives readable spacing
+                fig = plt.figure(figsize=(6.0, height), dpi=100)
+                ax = fig.add_subplot(1, 1, 1)
+                # spacing between bars using explicit y positions
+                colors = sns.color_palette("viridis", n)
+                y = list(range(n))
+                ax.barh(y, country_sales.values, height=0.6, color=colors)
+                ax.set_yticks(y)
+                ax.set_yticklabels(country_sales.index, fontsize=9)
+                ax.set_xlabel("Revenue")
+                ax.set_ylabel("Country")
+                # annotate values (before rendering) — use small font to avoid overlap
+                try:
+                    total = country_sales.sum()
+                    maxv = max(country_sales.values) if n else 0
+                    for i, v in enumerate(country_sales.values):
+                        pct = v / total * 100 if total else 0
+                        ax.text(v + maxv * 0.005, i, f"{v:,.0f} ({pct:.0f}%)", va="center", fontsize=8)
+                except Exception:
+                    pass
+                plt.tight_layout()
+                st.pyplot(fig)
+                figures_to_export.append((fig, "sales_by_country"))
+                st.write("1e7 = 10 million")
+        st.markdown("---")
  ########################################### Plotting ends here ##########################################
 
-    # Top products
-    st.subheader("Top Products by Revenue")
+    # Top catergories table
+    st.subheader("Top Categories by Revenue")
     try:
-        top_df = top_products(df, n=10)
+        top_df = top_products(df, n=5)
         st.dataframe(top_df)
     except Exception as e:
-        st.write("Could not compute top products:", e)
+        st.write("Could not compute top categories:", e)
+        
 
     st.markdown("---")
  

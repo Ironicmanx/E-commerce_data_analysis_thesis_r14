@@ -30,6 +30,9 @@ REGEX_WHITESPACE = re.compile(r"\s+")
 # Default category mapping (empty by default). Projects can set this to collapse synonyms.
 DEFAULT_CATEGORY_MAP = {}
 
+# Performance thresholds
+NUMPY_CORRELATION_THRESHOLD = 10000  # Use numpy.corrcoef for datasets smaller than this
+
 def load_data(
     filepath: Optional[str] = None,
     dtype: Optional[dict] = None,
@@ -510,7 +513,7 @@ def compute_correlations(df: pd.DataFrame, use_numpy: bool = False) -> pd.DataFr
         return pd.DataFrame()
     
     # Use numpy for better performance on smaller subsets
-    if use_numpy and len(cols) <= 3 and len(df) < 10000:
+    if use_numpy and len(cols) <= 3 and len(df) < NUMPY_CORRELATION_THRESHOLD:
         data = df[cols].dropna().values
         if len(data) > 0:
             corr_matrix = np.corrcoef(data.T)

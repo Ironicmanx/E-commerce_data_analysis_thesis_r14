@@ -59,7 +59,7 @@ def run_streamlit():
             st.error(f"Could not read uploaded CSV: {e}")
             return
     else:
-        sample_path = st.text_input("Or provide path to CSV:", value="data/Amazon Sale Report.csv")
+        sample_path = st.text_input("Or provide path to CSV:", value="data/Europe Sales Records.csv")
         if sample_path and os.path.exists(sample_path):
             try:
                 df = pd.read_csv(sample_path, low_memory=False)
@@ -80,6 +80,9 @@ def run_streamlit():
     schema = detect_schema(df)
     df = preprocess(df, schema=schema, drop_cancelled=drop_cancelled, fill_price_zero=True)
 
+    # collect figures displayed in the UI so we can export exactly those
+    figures_to_export = []
+
     # KPIs
     total_sales = float(df["Revenue"].sum())
     orders = df["OrderID"].nunique() if "OrderID" in df.columns else None
@@ -87,13 +90,13 @@ def run_streamlit():
     units = int(df["Quantity"].sum()) if "Quantity" in df.columns else None
 
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Total Sales", f"₹{total_sales:,.0f}")
+    k1.metric("Total Sales", f"{total_sales:,.0f}")
     k2.metric("Unique Orders", f"{orders:,}" if orders is not None else "N/A")
-    k3.metric("Avg Order Value", f"₹{aov:,.2f}" if aov is not None else "N/A")
+    k3.metric("Avg Order Value", f"{aov:,.2f}" if aov is not None else "N/A")
     k4.metric("Total Units", f"{units:,}" if units is not None else "N/A")
 
     st.markdown("---")
-
+  ########################################## Plotting starts here ##########################################
     # Category bar
     st.subheader("Revenue by Category (top N)")
     cat = analyze_sales_by_category(df)
@@ -112,8 +115,9 @@ def run_streamlit():
         total = cat.sum()
         for i, v in enumerate(cat_plot.values):
             pct = v / total * 100 if total else 0
-            ax.text(v + max(cat_plot.values) * 0.005, i, f"₹{v:,.0f} ({pct:.0f}%)", va="center")
+            ax.text(v + max(cat_plot.values) * 0.005, i, f"{v:,.0f} ({pct:.0f}%)", va="center")
         st.pyplot(fig)
+        figures_to_export.append((fig, "sales_by_category"))
 
     st.markdown("---")
 
@@ -129,26 +133,108 @@ def run_streamlit():
         ax.set_xlabel("Order Date")
         ax.set_ylabel("Revenue")
         st.pyplot(fig)
+        figures_to_export.append((fig, "revenue_trend"))
+
+    st.markdown("---")
+    # Scatter plot Revenue vs Price/Quantity with regression line
+    st.subheader("Scatter: Revenue vs Price / Quantity")
+    num_cols = df.select_dtypes(include=["number"]).columns.tolist()
+    x_options = [c for c in ("Price", "Quantity") if c in num_cols]
+    if "Revenue" not in num_cols or not x_options:
+        st.write("Need numeric Revenue and Price/Quantity columns.")
+    else:
+        xcol = st.selectbox("X axis", options=x_options, index=0)
+        fig = _fig_600x400()
+        ax = fig.add_subplot(1, 1, 1)
+        sns.scatterplot(data=df, x=xcol, y="Revenue", alpha=0.5, ax=ax)
+        try:
+            sns.regplot(data=df, x=xcol, y="Revenue", scatter=False, ax=ax, line_kws={"color": "red"})
+        except Exception:
+            pass
+        ax.set_title(f"Revenue vs {xcol}")
+        st.pyplot(fig)
+        figures_to_export.append((fig, f"scatter_revenue_vs_{xcol.lower()}"))
 
     st.markdown("---")
 
-    # Top products
-    st.subheader("Top Products by Revenue")
+    st.subheader("Revenue Distribution") # Histogram with mean/median lines which describe revenue distribution of all orders
+    if "Revenue" not in num_cols:
+        st.write("No numeric Revenue column available.")
+    else:
+        fig = _fig_600x400()
+        ax = fig.add_subplot(1, 1, 1)
+        sns.histplot(df["Revenue"], bins=30, kde=True, ax=ax)
+        ax.set_xlabel("Revenue")
+        ax.set_ylabel("Count")
+        st.pyplot(fig)
+        figures_to_export.append((fig, "revenue_distribution"))
+        try:
+            mean_rev = df["Revenue"].mean()
+            median_rev = df["Revenue"].median()
+            ax.axvline(mean_rev, color="red", linestyle="--", label="Mean")
+            ax.axvline(median_rev, color="green", linestyle="--", label="Median")
+            ax.legend()
+        except Exception:
+            pass
+        try:
+            st.write(f"Mean Revenue: {mean_rev:,.2f}, Median Revenue: {median_rev:,.2f}")
+        except Exception:
+            pass
+
+
+        st.markdown("---")
+
+        st.subheader("Country of Sale Distribution") # Bar plot of sales by country
+        if "Country" not in df.columns:
+            st.write("No Country column available.")
+        else:
+                country_sales = df.groupby("Country")["Revenue"].sum().sort_values(ascending=False)
+                # dynamic figure height so many countries don't overlap
+                n = len(country_sales)
+                height = max(4, n * 0.22)  # 0.22 inch per country gives readable spacing
+                fig = plt.figure(figsize=(6.0, height), dpi=100)
+                ax = fig.add_subplot(1, 1, 1)
+                # spacing between bars using explicit y positions
+                colors = sns.color_palette("viridis", n)
+                y = list(range(n))
+                ax.barh(y, country_sales.values, height=0.6, color=colors)
+                ax.set_yticks(y)
+                ax.set_yticklabels(country_sales.index, fontsize=9)
+                ax.set_xlabel("Revenue")
+                ax.set_ylabel("Country")
+                # annotate values (before rendering) — use small font to avoid overlap
+                try:
+                    total = country_sales.sum()
+                    maxv = max(country_sales.values) if n else 0
+                    for i, v in enumerate(country_sales.values):
+                        pct = v / total * 100 if total else 0
+                        ax.text(v + maxv * 0.005, i, f"{v:,.0f} ({pct:.0f}%)", va="center", fontsize=8)
+                except Exception:
+                    pass
+                plt.tight_layout()
+                st.pyplot(fig)
+                figures_to_export.append((fig, "sales_by_country"))
+                st.write("1e7 = 10 million")
+        st.markdown("---")
+ ########################################### Plotting ends here ##########################################
+
+    # Top catergories table
+    st.subheader("Top Categories by Revenue")
     try:
-        top_df = top_products(df, n=10)
+        top_df = top_products(df, n=5)
         st.dataframe(top_df)
     except Exception as e:
-        st.write("Could not compute top products:", e)
+        st.write("Could not compute top categories:", e)
+        
 
     st.markdown("---")
-
+ 
     # Export figures (creates timestamped folder)
     if st.button("Export figures to timestamped folder"):
-        out = visualize_all(df)
+        out = visualize_all(df, figures=figures_to_export)
         st.success(f"Figures and manifest written to {out}")
 
     st.info("Use the 'Export figures' button to save PNGs + manifest for reproducibility.")
-
 
 if __name__ == "__main__":
     # When started with `streamlit run` Streamlit provides a ScriptRunContext.

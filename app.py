@@ -170,7 +170,10 @@ def run_streamlit():
         sns.lineplot(data=ts, x="OrderDate", y="Revenue", marker="o", ax=ax)
         ax.set_xlabel("Order Date")
         ax.set_ylabel("Revenue")
-        _apply_human_formatter(ax, "y")
+
+        ax.tick_params(axis='x', labelrotation=45, labelsize=8)
+        fig.tight_layout()
+                                               
         st.pyplot(fig)
         figures_to_export.append((fig, "revenue_trend"))
 

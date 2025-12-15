@@ -14,6 +14,7 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import os
 from datetime import datetime
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 
 # make ecommerce import errors explicit
 try:
@@ -37,6 +38,38 @@ def _fig_600x400():
     # Matplotlib figsize in inches at 100 dpi -> 600x400 px
     fig = plt.figure(figsize=(6.0, 4.0), dpi=100)
     return fig
+
+
+def _human_format(num: float) -> str:
+    """Format large numbers using K/M/B suffixes for readability.
+
+    Examples:
+        1200 -> '1.2K'
+        5_200_000 -> '5.2M'
+    """
+    try:
+        n = float(num)
+    except Exception:
+        return str(num)
+    abs_n = abs(n)
+    if abs_n >= 1e9:
+        return f"{n/1e9:.1f}B"
+    if abs_n >= 1e6:
+        return f"{n/1e6:.1f}M"
+    if abs_n >= 1e3:
+        return f"{n/1e3:.1f}K"
+    # small numbers: keep integer formatting
+    if float(n).is_integer():
+        return f"{int(n):,}"
+    return f"{n:,.2f}"
+
+
+def _apply_human_formatter(ax, axis: str = "x"):
+    fmt = FuncFormatter(lambda x, pos: _human_format(x))
+    if axis == "x":
+        ax.xaxis.set_major_formatter(fmt)
+    else:
+        ax.yaxis.set_major_formatter(fmt)
 
 
 def run_streamlit():
@@ -91,7 +124,7 @@ def run_streamlit():
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Total Sales", f"{total_sales:,.0f}")
-    k2.metric("Unique Orders", f"{orders:,}" if orders is not None else "N/A")
+    k2.metric("Avg Unique Orders", f"{orders:,}" if orders is not None else "N/A")
     k3.metric("Avg Order Value", f"{aov:,.2f}" if aov is not None else "N/A")
     k4.metric("Total Units", f"{units:,}" if units is not None else "N/A")
 
@@ -104,18 +137,23 @@ def run_streamlit():
         st.write("No Category data available.")
     else:
         cat_plot = cat.head(top_n).sort_values(ascending=True)
-        fig = _fig_600x400()
+        # use a slightly wider figure for category bars to give more horizontal room
+        fig = plt.figure(figsize=(8.0, 4.0), dpi=100)
         ax = fig.add_subplot(1, 1, 1)
         # use matplotlib barh to avoid seaborn palette/hue deprecation warning
         colors = sns.color_palette("viridis", len(cat_plot))
         ax.barh(cat_plot.index, cat_plot.values, color=colors)
         ax.set_xlabel("Revenue")
         ax.set_ylabel("Category")
+        _apply_human_formatter(ax, "x")
+        # reduce number of x ticks to avoid crowding
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=6, prune="both"))
+        plt.tight_layout()
         # annotate
         total = cat.sum()
         for i, v in enumerate(cat_plot.values):
             pct = v / total * 100 if total else 0
-            ax.text(v + max(cat_plot.values) * 0.005, i, f"{v:,.0f} ({pct:.0f}%)", va="center")
+            ax.text(v + max(cat_plot.values) * 0.005, i, f"{_human_format(v)} ({pct:.0f}%)", va="center",)
         st.pyplot(fig)
         figures_to_export.append((fig, "sales_by_category"))
 
@@ -132,6 +170,7 @@ def run_streamlit():
         sns.lineplot(data=ts, x="OrderDate", y="Revenue", marker="o", ax=ax)
         ax.set_xlabel("Order Date")
         ax.set_ylabel("Revenue")
+        _apply_human_formatter(ax, "y")
         st.pyplot(fig)
         figures_to_export.append((fig, "revenue_trend"))
 
@@ -152,6 +191,7 @@ def run_streamlit():
         except Exception:
             pass
         ax.set_title(f"Revenue vs {xcol}")
+        _apply_human_formatter(ax, "y")
         st.pyplot(fig)
         figures_to_export.append((fig, f"scatter_revenue_vs_{xcol.lower()}"))
 
@@ -166,6 +206,7 @@ def run_streamlit():
         sns.histplot(df["Revenue"], bins=30, kde=True, ax=ax)
         ax.set_xlabel("Revenue")
         ax.set_ylabel("Count")
+        _apply_human_formatter(ax, "x")
         st.pyplot(fig)
         figures_to_export.append((fig, "revenue_distribution"))
         try:
@@ -208,14 +249,18 @@ def run_streamlit():
                     maxv = max(country_sales.values) if n else 0
                     for i, v in enumerate(country_sales.values):
                         pct = v / total * 100 if total else 0
-                        ax.text(v + maxv * 0.005, i, f"{v:,.0f} ({pct:.0f}%)", va="center", fontsize=8)
+                        ax.text(v + maxv * 0.005, i, f"{_human_format(v)} ({pct:.0f}%)", va="center", fontsize=8)
                 except Exception:
                     pass
+                _apply_human_formatter(ax, "x")
                 plt.tight_layout()
                 st.pyplot(fig)
                 figures_to_export.append((fig, "sales_by_country"))
-                st.write("1e7 = 10 million")
+                st.write("Revenue axis formatted in K/M/B for readability (e.g. 10M = 10 million).")
         st.markdown("---")
+
+
+        st.subheader("")
  ########################################### Plotting ends here ##########################################
 
     # Top catergories table

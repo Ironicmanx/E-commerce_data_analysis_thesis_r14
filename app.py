@@ -213,45 +213,10 @@ def run_streamlit():
 
         ax.set_xlabel("Order Date")
         ax.set_ylabel("Revenue")
-        _apply_human_formatter(ax, "y")
 
-        # major ticks = start of each year, label with year
-        ax.xaxis.set_major_locator(mdates.YearLocator())
-        ax.xaxis.set_major_formatter(mdates.DateFormatter('%Y'))
-        # minor ticks = place at monthly midpoints (15th) so labels don't coincide with year ticks
-        try:
-            start_dt = ts["OrderDate"].min()
-            end_dt = ts["OrderDate"].max()
-            # generate 1st of each month then shift to mid-month for label placement
-            months_start = pd.date_range(start=start_dt.to_period('M').to_timestamp(), end=end_dt.to_period('M').to_timestamp(), freq='MS')
-            months_mid = months_start + pd.Timedelta(days=14)
-            ax.set_xticks(mdates.date2num(months_mid.to_pydatetime()), minor=True)
-            # single-letter month label (uppercase) from the midpoint
-            ax.xaxis.set_minor_formatter(FuncFormatter(lambda x, pos: mdates.num2date(x).strftime('%b')[0].upper()))
-        except Exception:
-            ax.xaxis.set_minor_locator(mdates.MonthLocator())
-            ax.xaxis.set_minor_formatter(FuncFormatter(lambda x, pos: mdates.num2date(x).strftime('%b')[0]))
-
-        # show major tick labels at bottom (years) and minor tick labels at top (months)
-        ax.tick_params(which="major", axis="x", labelsize=10, rotation=0, labelbottom=True, labeltop=False)
-        # place month numbers above the axis so they don't overlap with year labels
-        # use a very small font and extra padding so '10','11','12' don't dominate
-        ax.tick_params(which="minor", axis="x", labelsize=6, rotation=0, labelbottom=False, labeltop=True, pad=10)
-        for lbl in ax.xaxis.get_minorticklabels():
-            lbl.set_fontweight('light')
-            lbl.set_visible(True)
-            lbl.set_ha('center')
-            lbl.set_color('black')
-            try:
-                # nudge labels slightly upward in axes coordinates
-                y = lbl.get_position()[1]
-                lbl.set_y(y + 0.02)
-            except Exception:
-                pass
-
-        # make grid and layout tidy
-        ax.grid(axis="x", which="minor", linestyle=":", linewidth=0.5)
-        plt.tight_layout()
+        ax.tick_params(axis='x', labelrotation=45, labelsize=8)
+        fig.tight_layout()
+                                               
         st.pyplot(fig)
         figures_to_export.append((fig, "revenue_trend"))
 

@@ -14,7 +14,9 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import os
 from datetime import datetime
+import calendar
 from matplotlib.ticker import FuncFormatter, MaxNLocator
+import matplotlib.dates as mdates
 
 # make ecommerce import errors explicit
 try:
@@ -165,9 +167,50 @@ def run_streamlit():
     if ts.empty:
         st.write("No time series data available.")
     else:
-        fig = _fig_600x400()
+        # ensure datetime and sort
+        ts = ts.copy()
+        ts["OrderDate"] = pd.to_datetime(ts["OrderDate"])
+        ts = ts.sort_values("OrderDate")
+
+        # wider figure so monthly detail is visible
+        fig = plt.figure(figsize=(10.0, 4.0), dpi=100)
         ax = fig.add_subplot(1, 1, 1)
-        sns.lineplot(data=ts, x="OrderDate", y="Revenue", marker="o", ax=ax)
+
+        # compute overall mean
+        try:
+            overall_mean = float(ts["Revenue"].mean())
+        except Exception:
+            overall_mean = None
+
+        # plot line segments colored by whether they are above (green) or below (red) the overall mean
+        x_dates = ts["OrderDate"].to_numpy()
+        y_vals = ts["Revenue"].to_numpy()
+        x_nums = mdates.date2num(x_dates)
+        if len(x_nums) > 1:
+            for i in range(len(x_nums) - 1):
+                xm = [x_nums[i], x_nums[i + 1]]
+                ym = [y_vals[i], y_vals[i + 1]]
+                if overall_mean is None:
+                    col = "tab:blue"
+                else:
+                    seg_mean = (y_vals[i] + y_vals[i + 1]) / 2.0
+                    col = "green" if seg_mean >= overall_mean else "red"
+                # convert numeric dates back to datetimes for plotting
+                ax.plot(mdates.num2date(xm), ym, color=col, linewidth=1.5)
+        else:
+            ax.plot(x_dates, y_vals, color="tab:blue", linewidth=1.5)
+
+        # plot markers on top for clarity
+        ax.scatter(x_dates, y_vals, color="tab:blue", s=20, zorder=5)
+
+        # overall average line (thin dashed) and label
+        if overall_mean is not None:
+            ax.axhline(overall_mean, color="gray", linestyle="--", linewidth=1)
+            try:
+                ax.text(x_dates[0], overall_mean, f" Avg: {_human_format(overall_mean)}", color="gray", va="bottom", ha="left", fontsize=9)
+            except Exception:
+                pass
+
         ax.set_xlabel("Order Date")
         ax.set_ylabel("Revenue")
 
@@ -178,6 +221,8 @@ def run_streamlit():
         figures_to_export.append((fig, "revenue_trend"))
 
     st.markdown("---")
+
+
     # Scatter plot Revenue vs Price/Quantity with regression line
     st.subheader("Scatter: Revenue vs Price / Quantity")
     num_cols = df.select_dtypes(include=["number"]).columns.tolist()
@@ -199,6 +244,7 @@ def run_streamlit():
         figures_to_export.append((fig, f"scatter_revenue_vs_{xcol.lower()}"))
 
     st.markdown("---")
+
 
     st.subheader("Revenue Distribution") # Histogram with mean/median lines which describe revenue distribution of all orders
     if "Revenue" not in num_cols:
@@ -263,7 +309,52 @@ def run_streamlit():
         st.markdown("---")
 
 
-        st.subheader("")
+        st.subheader("Seasonal Sales Patterns")
+        if "OrderDate" not in df.columns:
+            st.write("No OrderDate column available.")
+        else:
+            # ensure months 1-12 are present (fill missing with 0)
+            df["Month"] = df["OrderDate"].dt.month
+            month_sales = df.groupby("Month")["Revenue"].sum().reindex(range(1, 13), fill_value=0)
+
+            # sort ascending so highest revenue appears at top in horizontal bar chart
+            month_sales_sorted = month_sales.sort_values(ascending=True)
+
+            # wider figure so x-axis (revenue) is easy to read
+            fig = plt.figure(figsize=(9.0, 4.0), dpi=100)
+            ax = fig.add_subplot(1, 1, 1)
+
+            # color months above-or-equal to mean as green, others red
+            try:
+                mean_ms = month_sales.mean()
+            except Exception:
+                mean_ms = 0
+            colors = ["green" if v >= mean_ms and v > 0 else "red" if v < mean_ms else "#cccccc" for v in month_sales_sorted.values]
+
+            # use abbreviated month names for y labels
+            month_labels = [calendar.month_abbr[m] for m in month_sales_sorted.index]
+            ax.barh(month_labels, month_sales_sorted.values, color=colors, height=0.6)
+            ax.set_xlabel("Revenue")
+            ax.set_ylabel("Month")
+            ax.set_title("Revenue by Month (green = >= average, red = below average)")
+            _apply_human_formatter(ax, "x")
+
+            # annotate values on bars
+            try:
+                maxv = max(month_sales_sorted.values) if len(month_sales_sorted) else 0
+                for i, v in enumerate(month_sales_sorted.values):
+                    ax.text(v + (maxv * 0.01 if maxv else 0.0), i, _human_format(v), va="center", fontsize=9)
+            except Exception:
+                pass
+
+            plt.tight_layout()
+            st.pyplot(fig)
+            figures_to_export.append((fig, "seasonal_sales_patterns"))
+            st.write("Shows revenue per month; green months are at-or-above the monthly average, red months are below average.")
+        st.markdown("---")
+
+  
+            
  ########################################### Plotting ends here ##########################################
 
     # Top catergories table

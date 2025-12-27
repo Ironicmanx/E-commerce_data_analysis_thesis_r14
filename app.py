@@ -17,6 +17,7 @@ from datetime import datetime
 import calendar
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 import matplotlib.dates as mdates
+import matplotlib as mpl
 
 # make ecommerce import errors explicit
 try:
@@ -34,6 +35,30 @@ except Exception as e:
     raise
 
 sns.set(style="whitegrid")
+
+
+def _setup_plot_style():
+    mpl.rcParams.update({
+        "font.family": "serif",
+        "font.serif": ["Times", "Times New Roman", "DejaVu Serif"],
+        "font.size": 11,
+        "axes.titlesize": 12,
+        "axes.labelsize": 11,
+        "xtick.labelsize": 10,
+        "ytick.labelsize": 10,
+        "figure.dpi": 100,
+        "axes.linewidth": 0.8,
+        "axes.grid": True,
+        "grid.color": "#dddddd",
+        "grid.linewidth": 0.6,
+        "legend.frameon": False,
+    })
+    sns.set_style("whitegrid")
+    sns.set_palette("viridis")
+
+
+# call once on app start
+_setup_plot_style()
 
 
 def _fig_600x400():
@@ -72,6 +97,32 @@ def _apply_human_formatter(ax, axis: str = "x"):
         ax.xaxis.set_major_formatter(fmt)
     else:
         ax.yaxis.set_major_formatter(fmt)
+
+
+def save_figure(fig, name, outdir="figures", dpi_png=300, widths_inch=(3.3, 6.9)):
+    import os, json, datetime, matplotlib
+    os.makedirs(outdir, exist_ok=True)
+    # choose size variant labels: single/double col
+    base = os.path.join(outdir, name)
+    # vector (preferred)
+    pdf_path = base + ".pdf"
+    fig.savefig(pdf_path, bbox_inches="tight")
+    # high-res raster
+    png_path = base + ".png"
+    fig.savefig(png_path, dpi=dpi_png, bbox_inches="tight")
+    # metadata
+    meta = {
+        "file": name,
+        "exported_at": datetime.datetime.utcnow().isoformat() + "Z",
+        "dpi_png": dpi_png,
+        "matplotlib_version": matplotlib.__version__,
+    }
+    with open(base + ".json", "w") as f:
+        json.dump(meta, f, indent=2)
+    return {"pdf": pdf_path, "png": png_path, "meta": base + ".json"}
+
+
+_currency_formatter = FuncFormatter(lambda x, pos: f"€{x:,.0f}")
 
 
 def run_streamlit():
@@ -145,8 +196,14 @@ def run_streamlit():
         # use matplotlib barh to avoid seaborn palette/hue deprecation warning
         colors = sns.color_palette("viridis", len(cat_plot))
         ax.barh(cat_plot.index, cat_plot.values, color=colors)
-        ax.set_xlabel("Revenue")
+        ax.set_xlabel("Revenue (EUR)")
+        ax.xaxis.set_major_formatter(_currency_formatter)
         ax.set_ylabel("Category")
+        # remove top/right spines
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        # increase tick padding
+        ax.tick_params(axis="x", pad=6)
         _apply_human_formatter(ax, "x")
         # reduce number of x ticks to avoid crowding
         ax.xaxis.set_major_locator(MaxNLocator(nbins=6, prune="both"))
@@ -155,7 +212,9 @@ def run_streamlit():
         total = cat.sum()
         for i, v in enumerate(cat_plot.values):
             pct = v / total * 100 if total else 0
-            ax.text(v + max(cat_plot.values) * 0.005, i, f"{_human_format(v)} ({pct:.0f}%)", va="center",)
+            ax.text(v + max(cat_plot.values) * 0.01, i,
+                    f"{_human_format(v)} ({pct:.0f}%)",
+                    va="center", fontsize=9, color="#333333")
         st.pyplot(fig)
         figures_to_export.append((fig, "sales_by_category"))
 
@@ -205,14 +264,14 @@ def run_streamlit():
 
         # overall average line (thin dashed) and label
         if overall_mean is not None:
-            ax.axhline(overall_mean, color="#4D4646", linestyle="--", linewidth=1)
+            ax.axhline(overall_mean, color="gray", linestyle="--", linewidth=1)
             try:
                 ax.annotate(
                     f" Avg: {_human_format(overall_mean)}",
                     (x_dates[0], overall_mean),
                     xytext=(0, 50),          # lift text 4 points
                     textcoords="offset points",
-                    color="#4D4646",
+                    color="gray",
                     va="bottom",
                     ha="left",
                     fontsize=9

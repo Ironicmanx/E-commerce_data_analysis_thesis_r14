@@ -325,6 +325,85 @@ def run_streamlit():
 
     st.markdown("---")
 
+    # Time series (Office Supplies vs Beverages)
+    st.subheader("Revenue Trend: Office Supplies vs Beverages")
+
+    def _get_cat_ts(cat_name):
+        if "Category" not in df.columns:
+            return None
+        sub = df[df["Category"] == cat_name]
+        if sub.empty:
+            return None
+        ts_cat = sales_trends(sub, freq=agg_freq)
+        if ts_cat.empty:
+            return None
+        ts_cat = ts_cat.copy()
+        ts_cat["OrderDate"] = pd.to_datetime(ts_cat["OrderDate"])
+        ts_cat = ts_cat.sort_values("OrderDate")
+        return ts_cat
+
+    ts_os = _get_cat_ts("Office Supplies")
+    ts_bev = _get_cat_ts("Beverages")
+
+    if (ts_os is None or ts_os.empty) and (ts_bev is None or ts_bev.empty):
+        st.write("No time series data available for Office Supplies or Beverages.")
+    else:
+        fig = plt.figure(figsize=(10.0, 4.0), dpi=100)
+        ax = fig.add_subplot(1, 1, 1)
+
+        if ts_os is not None and not ts_os.empty:
+            ax.plot(ts_os["OrderDate"], ts_os["Revenue"], label="Office Supplies", color='tab:blue', linewidth=1.5)
+            ax.scatter(ts_os["OrderDate"], ts_os["Revenue"], color='tab:blue', s=20, zorder=5)
+
+        if ts_bev is not None and not ts_bev.empty:
+            ax.plot(ts_bev["OrderDate"], ts_bev["Revenue"], label="Beverages", color='tab:green', linewidth=1.5)
+            ax.scatter(ts_bev["OrderDate"], ts_bev["Revenue"], color='tab:green', s=20, zorder=5)
+
+        ax.set_xlabel("Order Date")
+        ax.set_ylabel("Revenue")
+        _apply_human_formatter(ax, "y")
+        ax.legend()
+
+        # reusable xtick logic: base on available date ranges
+        try:
+            starts = []
+            ends = []
+            if ts_os is not None and not ts_os.empty:
+                starts.append(ts_os["OrderDate"].min()); ends.append(ts_os["OrderDate"].max())
+            if ts_bev is not None and not ts_bev.empty:
+                starts.append(ts_bev["OrderDate"].min()); ends.append(ts_bev["OrderDate"].max())
+            start_dt = min(starts)
+            end_dt = max(ends)
+            months_start = pd.date_range(start=start_dt.to_period('M').to_timestamp(), end=end_dt.to_period('M').to_timestamp(), freq='MS')
+            months_mid = months_start + pd.Timedelta(days=14)
+            ax.set_xticks(mdates.date2num(months_mid.to_pydatetime()), minor=True)
+            ax.xaxis.set_minor_formatter(FuncFormatter(lambda x, pos: mdates.num2date(x).strftime('%b')[0].upper()))
+        except Exception:
+            ax.xaxis.set_minor_locator(mdates.MonthLocator())
+            ax.xaxis.set_minor_formatter(FuncFormatter(lambda x, pos: mdates.num2date(x).strftime('%b')[0]))
+
+        ax.xaxis.set_major_locator(mdates.YearLocator())
+        ax.xaxis.set_major_formatter(mdates.DateFormatter('%Y'))
+        ax.tick_params(which="major", axis="x", labelsize=10, rotation=0, labelbottom=True, labeltop=False)
+        ax.tick_params(which="minor", axis="x", labelsize=6, rotation=0, labelbottom=False, labeltop=True, pad=10)
+        for lbl in ax.xaxis.get_minorticklabels():
+            lbl.set_fontweight('light')
+            lbl.set_visible(True)
+            lbl.set_ha('center')
+            lbl.set_color('black')
+            try:
+                y = lbl.get_position()[1]
+                lbl.set_y(y + 0.02)
+            except Exception:
+                pass
+
+        ax.grid(axis="x", which="minor", linestyle=":", linewidth=0.5)
+        plt.tight_layout()
+        st.pyplot(fig)
+        figures_to_export.append((fig, "revenue_trend_office_beverages"))
+
+    st.markdown("---")
+
 
     # Scatter plot Revenue vs Price/Quantity with regression line
     st.subheader("Scatter: Revenue vs Price / Quantity")
